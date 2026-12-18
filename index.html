@@ -89,7 +89,7 @@ details summary{cursor:pointer;overflow-wrap:anywhere}
   <div class="scroll"><table id="changes"><thead><tr><th>Account</th><th>Used</th><th>Gems</th><th>RAP</th><th>Sold</th></tr></thead><tbody></tbody></table></div>
   <p class="note">Used = casebux used, Gems = gems made, RAP = RAP gained, Sold = RAP sold for casebux. Sales are left out of Used and RAP, so those show real clicking. Tap an account for its chart.</p>
 
-  <h2>Casebux runway <small class="note">last 3 hours' pace</small></h2>
+  <h2>Casebux runway <small class="note" id="paceNote"></small></h2>
   <div class="scroll"><table id="runway"><thead><tr><th>Account</th><th>To 1Qn</th><th>Per 1Qn RAP</th><th>Costs</th><th>Casebux</th></tr></thead><tbody></tbody></table></div>
   <p class="note">To 1Qn = time until casebux drops to 1Qn (the alert). Per 1Qn RAP = how long it takes to gain 1Qn of RAP; Costs = the casebux that takes. Sales are left out, so this is clicking only. Swipe the table for more.</p>
 
@@ -132,6 +132,8 @@ details summary{cursor:pointer;overflow-wrap:anywhere}
   <div class="card" id="adminKey"></div>
   <h2>Spin tickets</h2>
   <div class="card" id="adminTickets"></div>
+  <h2>Casebux runway</h2>
+  <div class="card" id="adminPace"></div>
   <h2>Add a rare</h2>
   <div class="card" id="adminAdd"></div>
   <h2>Values and quantities</h2>
@@ -252,9 +254,11 @@ function drawChanges() {
 const QN = 1e18, RUN = 3 * 3600;
 // Adds up only normal stretches between readings: a casebux jump (a sale), a RAP drop, frozen screens
 // (nothing moved at all) and gaps over 40 minutes are skipped.
+// Counting starts at the time set in Admin ("Start counting now"), or the last 3 hours if none is set.
+const paceFrom = () => rares?.paceFrom || data.updated - RUN;
 function pace(s) {
-  const to = data.updated, idx = [];
-  for (let i = 0; i < s.t.length; i++) if (s.t[i] >= to - RUN && s.t[i] <= to) idx.push(i);
+  const to = data.updated, from = paceFrom(), idx = [];
+  for (let i = 0; i < s.t.length; i++) if (s.t[i] >= from && s.t[i] <= to) idx.push(i);
   let sp = 0, spT = 0, rp = 0, rpT = 0, lastR = null;
   for (let k = 0; k < idx.length; k++) {
     const i = idx[k];
@@ -281,6 +285,10 @@ function dur(h) {
   return m < 60 ? m + 'm' : Math.floor(m / 60) + 'h ' + String(m % 60).padStart(2, '0') + 'm';
 }
 function drawRunway() {
+  const from = paceFrom(), mins = Math.round((data.updated - from) / 60);
+  $('paceNote').textContent = rares?.paceFrom
+    ? `counting since ${new Date(from * 1000).toLocaleString([], {weekday: 'short', hour: 'numeric', minute: '2-digit'})}` + (mins < 30 ? ' · needs 30 min of readings' : '')
+    : "last 3 hours' pace";
   let html = '';
   for (const pc of pcs()) {
     const rows = data.accounts.filter(a => a.pc === pc && online(a)).map(a => {
@@ -404,6 +412,7 @@ function itemTotals() {
 const nextHour = () => (Math.floor(Date.now() / 3.6e6) + 1) * 3600;
 
 function drawRares() {
+  if (data) drawRunway();   // its start time is kept with the rares
   $('rareSection').hidden = !!rares;
   $('rareSection').textContent = 'Loading rares…';
   if (!rares) return;
@@ -491,12 +500,15 @@ function drawAdmin() {
     ? `<p>Your GitHub key is saved on this device, so changes here go live for everyone.</p><button class="btn alt" id="forgetKey">Forget the key on this device</button>`
     : `<p>To make changes, paste your GitHub key (it starts with github_pat_). It is kept on this device only.</p>
        <div class="field"><input id="keyIn" type="password" autocomplete="off" placeholder="github_pat_…" aria-label="GitHub key" style="flex:1"><button class="btn" id="useKey">Use key</button></div>`;
-  if (!rares) { ['adminTickets', 'adminAdd', 'adminItems'].forEach(id => $(id).textContent = 'Loading…'); return; }
+  if (!rares) { ['adminTickets', 'adminPace', 'adminAdd', 'adminItems'].forEach(id => $(id).textContent = 'Loading…'); return; }
   const t = rares.tickets;
   $('adminTickets').innerHTML = `<div class="big">${count(ticketCount())}</div><p class="note">Adds ${t.perHour} at the top of every hour.</p>
     <div class="field"><button class="btn warn" id="spun">We spun: set to 0</button></div>
     <div class="field"><input id="tkSet" inputmode="numeric" placeholder="Set a number" aria-label="Set ticket count" style="width:10em"><button class="btn alt" id="tkSetBtn">Set</button></div>
     <div class="field"><label>Per hour <input id="tkRate" inputmode="numeric" value="${t.perHour}" style="width:6em"></label><button class="btn alt" id="tkRateBtn">Save</button></div>`;
+  $('adminPace').innerHTML = `<p>${rares.paceFrom ? `Counting since ${esc(new Date(rares.paceFrom * 1000).toLocaleString([], {weekday: 'short', hour: 'numeric', minute: '2-digit'}))}.` : 'Using the last 3 hours.'}
+    The runway table (time to 1Qn, time and casebux per 1Qn RAP) is worked out from then.</p>
+    <div class="field"><button class="btn" id="paceNow">Start counting now</button>${rares.paceFrom ? '<button class="btn alt" id="paceOff">Back to last 3 hours</button>' : ''}</div>`;
   const accs = adminAccounts(), names = itemNames().sort((a, b) => a.localeCompare(b));
   $('adminAdd').innerHTML = `<div class="field"><label>Account <select id="addAcc">${accs.map(a => `<option value="${esc(a)}">${esc(label(a))}</option>`).join('')}</select></label></div>
     <div class="field"><input id="addItem" list="itemList" placeholder="Item name" aria-label="Item name" style="flex:1"><datalist id="itemList">${names.map(n => `<option value="${esc(n)}">`).join('')}</datalist>
@@ -550,6 +562,8 @@ async function adminAction(id) {
   if (!rares) return;
   const now = Math.floor(Date.now() / 1000), next = clone();
   if (id === 'spun') { next.tickets.base = 0; next.tickets.since = now; await saveRares(next, 'Spin tickets set to 0'); }
+  else if (id === 'paceNow') { next.paceFrom = now; if (await saveRares(next, 'Runway counting started')) drawRunway(); }
+  else if (id === 'paceOff') { delete next.paceFrom; if (await saveRares(next, 'Runway back to last 3 hours')) drawRunway(); }
   else if (id === 'tkSetBtn') {
     const v = parseInt($('tkSet').value, 10);
     if (!(v >= 0)) { status('Type a whole number of tickets.', true); return; }
