@@ -113,6 +113,8 @@ details summary{cursor:pointer;overflow-wrap:anywhere}
   <h2>Admin</h2>
   <p class="note" id="adminStatus" role="status"></p>
   <div class="card" id="adminKey"></div>
+  <h2>Rares total</h2>
+  <div class="card" id="adminTotal"></div>
   <h2>Spin tickets</h2>
   <div class="card" id="adminTickets"></div>
   <h2>Add a rare</h2>
@@ -387,7 +389,8 @@ function drawAdmin() {
     ? `<p>Your GitHub key is saved on this device, so changes here go live for everyone.</p><button class="btn alt" id="forgetKey">Forget the key on this device</button>`
     : `<p>To make changes, paste your GitHub key (it starts with github_pat_). It is kept on this device only.</p>
        <div class="field"><input id="keyIn" type="password" autocomplete="off" placeholder="github_pat_…" aria-label="GitHub key" style="flex:1"><button class="btn" id="useKey">Use key</button></div>`;
-  if (!rares) { ['adminTickets', 'adminAdd', 'adminItems'].forEach(id => $(id).textContent = 'Loading…'); return; }
+  if (!rares) { ['adminTotal', 'adminTickets', 'adminAdd', 'adminItems'].forEach(id => $(id).textContent = 'Loading…'); return; }
+  drawAdminTotal();
   const t = rares.tickets;
   $('adminTickets').innerHTML = `<div class="big">${count(ticketCount())}</div><p class="note">Adds ${t.perHour} at the top of every hour.</p>
     <div class="field"><button class="btn warn" id="spun">We spun: set to 0</button></div>
@@ -406,6 +409,28 @@ function drawAdmin() {
       <div class="field"><label>Value each <input data-val="${esc(n)}" data-orig="${esc(txt)}" value="${esc(txt)}" placeholder="e.g. 500Qd" style="width:10em"></label></div>
       <div class="qtys">${accs.map(a => `<span>${esc(label(a))}</span><input data-qty="${esc(n)}" data-acc="${esc(a)}" inputmode="numeric" value="${rares.holdings[a]?.[n] || 0}" aria-label="${esc(label(a))} quantity" style="width:6em;font-size:16px;padding:6px 8px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:inherit">`).join('')}</div></details>`;
   }).join('') + `<div class="field" style="margin-top:12px"><button class="btn" id="saveItems">Save values and quantities</button></div>`;
+}
+// Adds up every account's rares: quantity and value (quantity x value each), overall, per PC and per account.
+function drawAdminTotal() {
+  const pcOf = n => data?.accounts?.find(a => a.name === n)?.pc || '?';
+  const rows = Object.entries(rares.holdings).map(([a, items]) => {
+    let q = 0, v = 0, unvalued = 0;
+    for (const [n, c] of Object.entries(items)) { if (!(c > 0)) continue; q += c; const val = rares.values[n]; if (val == null) unvalued += c; else v += val * c; }
+    return {a, pc: pcOf(a), q, v, unvalued};
+  }).filter(r => r.q > 0).sort((x, y) => y.v - x.v || y.q - x.q);
+  const add = list => list.reduce((t, r) => ({q: t.q + r.q, v: t.v + r.v, unvalued: t.unvalued + r.unvalued}), {q: 0, v: 0, unvalued: 0});
+  const all = add(rows), kinds = itemTotals().length, missing = itemTotals().filter(i => i.val == null).length;
+  const pcsHere = [...new Set(rows.map(r => r.pc))].sort((a, b) => (a !== data?.main) - (b !== data?.main) || a.localeCompare(b));
+  const line = (name, t, cls = '') => `<tr class="${cls}"><td>${esc(name)}</td><td>${count(t.q)}</td><td>${t.v ? short(t.v) : '–'}</td></tr>`;
+  $('adminTotal').innerHTML = `<div class="nums">
+      <div><b>${count(all.q)}</b><span>Items</span></div>
+      <div><b>${kinds}</b><span>Kinds</span></div>
+      <div><b class="cb">${all.v ? short(all.v) : '–'}</b><span>Total value</span></div></div>
+    <p class="note">${missing ? `${missing} of ${kinds} kinds have no value yet (${count(all.unvalued)} items), so the total value leaves them out.` : 'Every item has a value.'} Spin tickets are counted separately.</p>
+    <div class="scroll"><table><thead><tr><th>Account</th><th>Items</th><th>Value</th></tr></thead><tbody>
+      ${pcsHere.map(pc => rows.filter(r => r.pc === pc).map(r => line(label(r.a), r)).join('') + line(`${pc} total`, add(rows.filter(r => r.pc === pc)), 'sub')).join('')}
+      ${line('Both total', all, 'all')}
+    </tbody></table></div>`;
 }
 function showAdmin(on) {
   if (on) openName = null;
