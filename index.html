@@ -38,6 +38,7 @@ tr.all td{font-weight:700}
 tr.acc{cursor:pointer}
 tr.acc:hover td{background:light-dark(#f7faf7,#1c241f)}
 .neg{color:var(--bad)}
+.scroll th,.scroll td{white-space:nowrap}
 .note{color:var(--soft);font-size:14px;margin:8px 2px}
 #search{width:100%;font-size:16px;padding:12px 14px;border-radius:12px;border:1px solid var(--line);background:var(--card);margin-bottom:10px}
 .list{display:grid;gap:8px}
@@ -87,6 +88,10 @@ details summary{cursor:pointer;overflow-wrap:anywhere}
   <div class="tabs" id="periods"></div>
   <div class="scroll"><table id="changes"><thead><tr><th>Account</th><th>Used</th><th>Gems</th><th>RAP</th><th>Sold</th></tr></thead><tbody></tbody></table></div>
   <p class="note">Used = casebux used, Gems = gems made, RAP = RAP gained, Sold = RAP sold for casebux. Sales are left out of Used and RAP, so those show real clicking. Tap an account for its chart.</p>
+
+  <h2>Casebux runway <small class="note">last 3 hours' pace</small></h2>
+  <div class="scroll"><table id="runway"><thead><tr><th>Account</th><th>To 1Qn</th><th>Per 1Qn RAP</th><th>Costs</th><th>Casebux</th></tr></thead><tbody></tbody></table></div>
+  <p class="note">To 1Qn = time until casebux drops to 1Qn (the alert). Per 1Qn RAP = how long it takes to gain 1Qn of RAP; Costs = the casebux that takes. Sales are left out, so this is clicking only. Swipe the table for more.</p>
 
   <h2>Accounts <small class="note">most RAP first</small></h2>
   <input id="search" type="search" placeholder="Search accounts" aria-label="Search accounts" autocomplete="off">
@@ -242,6 +247,65 @@ function drawChanges() {
   $('changes').tBodies[0].innerHTML = html || '<tr><td colspan="5" class="empty">Not enough readings for this period yet.</td></tr>';
 }
 
+// Pace over the last 3 hours (or since the account showed up): casebux spent and RAP gained per hour,
+// sales left out. From that: time to 1Qn casebux, and the time and casebux one 1Qn of RAP takes.
+const QN = 1e18, RUN = 3 * 3600;
+// Adds up only normal stretches between readings: a casebux jump (a sale), a RAP drop, frozen screens
+// (nothing moved at all) and gaps over 40 minutes are skipped.
+function pace(s) {
+  const to = data.updated, idx = [];
+  for (let i = 0; i < s.t.length; i++) if (s.t[i] >= to - RUN && s.t[i] <= to) idx.push(i);
+  let sp = 0, spT = 0, rp = 0, rpT = 0, lastR = null;
+  for (let k = 0; k < idx.length; k++) {
+    const i = idx[k];
+    if (k > 0) {
+      const j = idx[k - 1], dt = s.t[i] - s.t[j];
+      const frozen = s.c[i] === s.c[j] && s.g[i] === s.g[j];
+      if (dt > 0 && dt <= 2400 && !frozen && s.c[i] > 0 && s.c[j] > 0 && s.c[i] <= s.c[j]) { sp += s.c[j] - s.c[i]; spT += dt; }
+    }
+    if (s.r[i] != null) {
+      if (lastR != null) {
+        const j = lastR, dt = s.t[i] - s.t[j], rise = s.r[i] - s.r[j];
+        const noSale = !(s.c[i] > s.c[j] * 1.01), frozen = s.c[i] === s.c[j] && s.g[i] === s.g[j];
+        if (dt > 0 && dt <= 2400 && rise >= 0 && noSale && !frozen) { rp += rise; rpT += dt; }
+      }
+      lastR = i;
+    }
+  }
+  return {spend: spT >= 1800 ? sp / spT * 3600 : null, rap: rpT >= 1800 ? rp / rpT * 3600 : null};
+}
+function dur(h) {
+  if (h == null || !isFinite(h) || h < 0) return '?';
+  if (h >= 72) return Math.round(h / 24) + ' days';
+  const m = Math.round(h * 60);
+  return m < 60 ? m + 'm' : Math.floor(m / 60) + 'h ' + String(m % 60).padStart(2, '0') + 'm';
+}
+function drawRunway() {
+  let html = '';
+  for (const pc of pcs()) {
+    const rows = data.accounts.filter(a => a.pc === pc && online(a)).map(a => {
+      const s = data.series[a.name], p = s && pace(s);
+      return {a, spend: p && p.spend, rap: p && p.rap};
+    }).sort((x, y) => runLeft(x) - runLeft(y));
+    if (!rows.length) continue;
+    html += rows.map(r => {
+      const left = r.a.c == null ? '?' : r.a.c <= QN ? '<b class="neg">now</b>' : r.spend > 0 ? dur((r.a.c - QN) / r.spend) : '?';
+      return `<tr class="acc" data-n="${esc(r.a.name)}"><td>${esc(label(r.a.name))}</td><td>${left}</td>
+        <td>${r.rap > 0 ? dur(QN / r.rap) : '?'}</td><td>${r.rap > 0 && r.spend > 0 ? short(QN * r.spend / r.rap) : '?'}</td><td>${short(r.a.c)}</td></tr>`;
+    }).join('');
+    // PC total: its accounts together, how long and how much for 1Qn of RAP. Only accounts with both
+    // numbers count toward the RAP columns, or spending without RAP would make 1Qn look expensive.
+    const sp = rows.reduce((t, r) => t + (r.spend > 0 ? r.spend : 0), 0);
+    const both = rows.filter(r => r.spend > 0 && r.rap > 0);
+    const bs = both.reduce((t, r) => t + r.spend, 0), br = both.reduce((t, r) => t + r.rap, 0);
+    const part = both.length && both.length < rows.length ? ` <small class="note">(${both.length} of ${rows.length})</small>` : '';
+    html += `<tr class="sub"><td>${esc(pc)} together${part}</td><td class="note">${short(sp)}/h used</td>
+      <td>${br > 0 ? dur(QN / br) : '?'}</td><td>${br > 0 ? short(QN * bs / br) : '?'}</td><td>${short(sum(rows.map(r => r.a), 'c'))}</td></tr>`;
+  }
+  $('runway').tBodies[0].innerHTML = html || '<tr><td colspan="5" class="empty">Not enough readings yet.</td></tr>';
+}
+const runLeft = r => r.a.c == null ? Infinity : r.a.c <= QN ? -1 : r.spend > 0 ? (r.a.c - QN) / r.spend : Infinity;
+
 function drawList() {
   const q = $('search').value.trim().toLowerCase();
   const accs = data.accounts.filter(a => data.updated - a.last < 86400 && (!q || label(a.name).toLowerCase().includes(q) || a.pc.toLowerCase().includes(q)))
@@ -301,7 +365,7 @@ function show(name) {
 
 function render() {
   $('updated').textContent = `Updated ${ago(data.updated)} · ${clock(data.updated)}`;
-  drawCards(); drawChanges(); drawList(); drawRares();
+  drawCards(); drawChanges(); drawRunway(); drawList(); drawRares();
   if (openName) drawDetail();
 }
 
