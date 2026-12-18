@@ -66,6 +66,9 @@ details{border-bottom:1px solid var(--line);padding:10px 0}
 details summary{cursor:pointer;overflow-wrap:anywhere}
 .qtys{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px 10px;align-items:center}
 #adminStatus.bad{color:var(--bad)}
+.maintabs{display:flex;gap:6px;margin:0 0 14px;position:relative}
+.maintabs button{flex:1;border:1px solid var(--line);background:var(--card);border-radius:12px;padding:10px 14px;min-height:46px;font:600 17px Fredoka,Inter,sans-serif;cursor:pointer}
+.maintabs button[aria-selected=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
 .empty{padding:30px 16px;text-align:center;color:var(--soft)}
 </style>
 </head>
@@ -73,6 +76,11 @@ details summary{cursor:pointer;overflow-wrap:anywhere}
 <header><div><h1>Grand Clicker tracker</h1><button class="adminbtn" id="adminBtn">Admin</button><p id="updated">Loading the latest numbers…</p></div></header>
 <main>
 <section id="home">
+  <div class="maintabs" role="tablist">
+    <button role="tab" id="tabStats" data-tab="stats" aria-selected="true">Stats</button>
+    <button role="tab" id="tabRares" data-tab="rares" aria-selected="false">Rares</button>
+  </div>
+  <div id="statsTab">
   <div class="cards" id="cards"></div>
 
   <h2>What changed</h2>
@@ -80,18 +88,22 @@ details summary{cursor:pointer;overflow-wrap:anywhere}
   <div class="scroll"><table id="changes"><thead><tr><th>Account</th><th>Used</th><th>Gems</th><th>RAP</th></tr></thead><tbody></tbody></table></div>
   <p class="note">Used = casebux used, Gems = gems made, RAP = RAP gained. Minus means it went the other way (casebux up from a RAP sale, gems spent, RAP sold). Tap an account for its chart.</p>
 
-  <div id="rareSection" hidden>
-    <h2>Rares</h2>
-    <div class="cards" id="rareCards"></div>
-    <div class="scroll" style="margin-top:12px"><table id="rares"><thead><tr><th>Item</th><th>Qty</th><th>Value</th><th>Total</th></tr></thead><tbody></tbody></table></div>
-    <p class="note">All accounts added together. Tap an item to see who has it.</p>
-    <h2>Rares log</h2>
-    <div class="list" id="rareLog"></div>
-  </div>
-
   <h2>Accounts <small class="note">most RAP first</small></h2>
   <input id="search" type="search" placeholder="Search accounts" aria-label="Search accounts" autocomplete="off">
   <div class="list" id="list"></div>
+  </div>
+
+  <div id="raresTab" hidden>
+    <p class="note" id="rareSection" hidden></p>
+    <div class="cards" id="rareCards"></div>
+    <h2>Total by account</h2>
+    <div class="card" id="rareTotal"></div>
+    <h2>Items</h2>
+    <div class="scroll"><table id="rares"><thead><tr><th>Item</th><th>Qty</th><th>Value</th><th>Total</th></tr></thead><tbody></tbody></table></div>
+    <p class="note">All accounts added together. Tap an item to see who has it. Values are set in Admin.</p>
+    <h2>Rares log</h2>
+    <div class="list" id="rareLog"></div>
+  </div>
 </section>
 
 <section id="detail">
@@ -113,8 +125,6 @@ details summary{cursor:pointer;overflow-wrap:anywhere}
   <h2>Admin</h2>
   <p class="note" id="adminStatus" role="status"></p>
   <div class="card" id="adminKey"></div>
-  <h2>Rares total</h2>
-  <div class="card" id="adminTotal"></div>
   <h2>Spin tickets</h2>
   <div class="card" id="adminTickets"></div>
   <h2>Add a rare</h2>
@@ -300,17 +310,15 @@ function itemTotals() {
 const nextHour = () => (Math.floor(Date.now() / 3.6e6) + 1) * 3600;
 
 function drawRares() {
-  $('rareSection').hidden = !rares;
+  $('rareSection').hidden = !!rares;
+  $('rareSection').textContent = 'Loading rares…';
   if (!rares) return;
+  drawRareTotal();
   const items = itemTotals();
   const anyVal = items.some(i => i.tot != null);
   const totalVal = anyVal ? items.reduce((s, i) => s + (i.tot || 0), 0) : null;
   $('rareCards').innerHTML = `<div class="card"><h3>Spin tickets</h3><div class="big">${count(ticketCount())}</div>
-      <span class="note">+${rares.tickets.perHour} every hour · next at ${clock(nextHour())}</span></div>
-    <div class="card"><h3>Rares</h3><div class="nums">
-      <div><b>${count(items.reduce((s, i) => s + i.q, 0))}</b><span>Items</span></div>
-      <div><b>${items.length}</b><span>Kinds</span></div>
-      <div><b class="cb">${anyVal ? short(totalVal) : '–'}</b><span>Total value</span></div></div></div>`;
+      <span class="note">+${rares.tickets.perHour} every hour · next at ${clock(nextHour())}</span></div>`;
   $('rares').tBodies[0].innerHTML = items.map(i => `<tr class="acc" data-item="${esc(i.n)}"><td>${esc(i.n)}</td><td>${count(i.q)}</td><td>${i.val == null ? '–' : short(i.val)}</td><td>${i.tot == null ? '–' : short(i.tot)}</td></tr>` +
     (openItem === i.n ? `<tr class="brk"><td colspan="4">${i.by.map(([a, v]) => `${esc(label(a))} ×${v}`).join(' · ')}</td></tr>` : '')).join('')
     || '<tr><td colspan="4" class="empty">No rares yet.</td></tr>';
@@ -389,8 +397,7 @@ function drawAdmin() {
     ? `<p>Your GitHub key is saved on this device, so changes here go live for everyone.</p><button class="btn alt" id="forgetKey">Forget the key on this device</button>`
     : `<p>To make changes, paste your GitHub key (it starts with github_pat_). It is kept on this device only.</p>
        <div class="field"><input id="keyIn" type="password" autocomplete="off" placeholder="github_pat_…" aria-label="GitHub key" style="flex:1"><button class="btn" id="useKey">Use key</button></div>`;
-  if (!rares) { ['adminTotal', 'adminTickets', 'adminAdd', 'adminItems'].forEach(id => $(id).textContent = 'Loading…'); return; }
-  drawAdminTotal();
+  if (!rares) { ['adminTickets', 'adminAdd', 'adminItems'].forEach(id => $(id).textContent = 'Loading…'); return; }
   const t = rares.tickets;
   $('adminTickets').innerHTML = `<div class="big">${count(ticketCount())}</div><p class="note">Adds ${t.perHour} at the top of every hour.</p>
     <div class="field"><button class="btn warn" id="spun">We spun: set to 0</button></div>
@@ -411,7 +418,7 @@ function drawAdmin() {
   }).join('') + `<div class="field" style="margin-top:12px"><button class="btn" id="saveItems">Save values and quantities</button></div>`;
 }
 // Adds up every account's rares: quantity and value (quantity x value each), overall, per PC and per account.
-function drawAdminTotal() {
+function drawRareTotal() {
   const pcOf = n => data?.accounts?.find(a => a.name === n)?.pc || '?';
   const rows = Object.entries(rares.holdings).map(([a, items]) => {
     let q = 0, v = 0, unvalued = 0;
@@ -422,7 +429,7 @@ function drawAdminTotal() {
   const all = add(rows), kinds = itemTotals().length, missing = itemTotals().filter(i => i.val == null).length;
   const pcsHere = [...new Set(rows.map(r => r.pc))].sort((a, b) => (a !== data?.main) - (b !== data?.main) || a.localeCompare(b));
   const line = (name, t, cls = '') => `<tr class="${cls}"><td>${esc(name)}</td><td>${count(t.q)}</td><td>${t.v ? short(t.v) : '–'}</td></tr>`;
-  $('adminTotal').innerHTML = `<div class="nums">
+  $('rareTotal').innerHTML = `<div class="nums">
       <div><b>${count(all.q)}</b><span>Items</span></div>
       <div><b>${kinds}</b><span>Kinds</span></div>
       <div><b class="cb">${all.v ? short(all.v) : '–'}</b><span>Total value</span></div></div>
@@ -483,6 +490,13 @@ async function adminAction(id) {
   }
 }
 
+function setTab(tab) {
+  const r = tab === 'rares';
+  $('statsTab').hidden = r; $('raresTab').hidden = !r;
+  $('tabStats').setAttribute('aria-selected', !r); $('tabRares').setAttribute('aria-selected', r);
+  history.replaceState(null, '', r ? '#rares' : location.pathname + location.search);
+}
+
 async function load() {
   loadRares();
   try {
@@ -501,6 +515,7 @@ document.addEventListener('click', e => {
   if (t.dataset.p != null) { period = +t.dataset.p; drawChanges(); }
   else if (t.dataset.f) { chartField = t.dataset.f; drawDetail(); }
   else if (t.dataset.cp) { chartPeriod = +t.dataset.cp; drawDetail(); }
+  else if (t.dataset.tab) setTab(t.dataset.tab);
   else if (t.dataset.item != null) { openItem = openItem === t.dataset.item ? null : t.dataset.item; drawRares(); }
   else if (t.dataset.n) show(t.dataset.n);
   else if (t.id === 'back') show(null);
@@ -511,6 +526,7 @@ document.addEventListener('click', e => {
 $('search').addEventListener('input', () => data && drawList());
 const ro = new ResizeObserver(() => openName && data && drawChart());
 ro.observe($('chart'));
+if (location.hash === '#rares') setTab('rares');
 load();
 setInterval(load, 120000);
 }
