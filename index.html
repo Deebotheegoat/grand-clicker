@@ -64,7 +64,7 @@ svg{display:block;width:100%;height:220px}
   <div class="scroll"><table id="changes"><thead><tr><th>Account</th><th>Used</th><th>Gems</th><th>RAP</th></tr></thead><tbody></tbody></table></div>
   <p class="note">Used = casebux used, Gems = gems made, RAP = RAP gained. Minus means it went the other way (casebux up from a RAP sale, gems spent, RAP sold). Tap an account for its chart.</p>
 
-  <h2>Accounts</h2>
+  <h2>Accounts <small class="note">most RAP first</small></h2>
   <input id="search" type="search" placeholder="Search accounts" aria-label="Search accounts" autocomplete="off">
   <div class="list" id="list"></div>
 </section>
@@ -163,7 +163,7 @@ function drawChanges() {
 function drawList() {
   const q = $('search').value.trim().toLowerCase();
   const accs = data.accounts.filter(a => data.updated - a.last < 86400 && (!q || label(a.name).toLowerCase().includes(q) || a.pc.toLowerCase().includes(q)))
-    .sort((a, b) => online(b) - online(a) || (a.pc !== data.main) - (b.pc !== data.main) || label(a.name).localeCompare(label(b.name)));
+    .sort((a, b) => (b.r ?? -1) - (a.r ?? -1) || label(a.name).localeCompare(label(b.name)));  // most RAP first, re-sorted on every refresh
   $('list').innerHTML = accs.map(a => {
     const old = !online(a);
     return `<button class="row" data-n="${esc(a.name)}"><strong>${esc(label(a.name))}</strong><small class="${old ? 'stale' : ''}">${esc(a.pc)} · ${old ? 'not seen since ' + clock(a.last) : ago(a.last)}</small>
