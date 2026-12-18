@@ -50,11 +50,27 @@ tr.acc:hover td{background:light-dark(#f7faf7,#1c241f)}
 #detail.open{display:block}
 .back{border:0;background:none;color:#fff;padding:8px 0;min-height:44px;cursor:pointer;font-weight:600}
 svg{display:block;width:100%;height:220px}
+header div{position:relative}
+h1{padding-right:84px}
+.adminbtn{position:absolute;top:0;right:0;background:rgba(255,255,255,.18);color:#fff;border:1px solid rgba(255,255,255,.45);border-radius:99px;padding:6px 14px;min-height:38px;cursor:pointer;font-weight:600}
+#admin{display:none}
+#admin.open{display:block}
+.field{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:8px 0}
+.field input,.field select{font:inherit;font-size:16px;padding:9px 10px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:inherit;min-height:42px}
+.btn{border:0;border-radius:10px;padding:10px 14px;min-height:42px;background:var(--cb);color:#fff;font-weight:600;cursor:pointer}
+.btn.alt{background:var(--card);color:var(--ink);border:1px solid var(--line)}
+.btn.warn{background:var(--bad)}
+.big{font:600 36px/1.1 Fredoka,Inter,sans-serif}
+tr.brk td{font-size:14px;color:var(--soft);text-align:start;white-space:normal}
+details{border-bottom:1px solid var(--line);padding:10px 0}
+details summary{cursor:pointer;overflow-wrap:anywhere}
+.qtys{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px 10px;align-items:center}
+#adminStatus.bad{color:var(--bad)}
 .empty{padding:30px 16px;text-align:center;color:var(--soft)}
 </style>
 </head>
 <body>
-<header><div><h1>Grand Clicker tracker</h1><p id="updated">Loading the latest numbers…</p></div></header>
+<header><div><h1>Grand Clicker tracker</h1><button class="adminbtn" id="adminBtn">Admin</button><p id="updated">Loading the latest numbers…</p></div></header>
 <main>
 <section id="home">
   <div class="cards" id="cards"></div>
@@ -63,6 +79,15 @@ svg{display:block;width:100%;height:220px}
   <div class="tabs" id="periods"></div>
   <div class="scroll"><table id="changes"><thead><tr><th>Account</th><th>Used</th><th>Gems</th><th>RAP</th></tr></thead><tbody></tbody></table></div>
   <p class="note">Used = casebux used, Gems = gems made, RAP = RAP gained. Minus means it went the other way (casebux up from a RAP sale, gems spent, RAP sold). Tap an account for its chart.</p>
+
+  <div id="rareSection" hidden>
+    <h2>Rares</h2>
+    <div class="cards" id="rareCards"></div>
+    <div class="scroll" style="margin-top:12px"><table id="rares"><thead><tr><th>Item</th><th>Qty</th><th>Value</th><th>Total</th></tr></thead><tbody></tbody></table></div>
+    <p class="note">All accounts added together. Tap an item to see who has it.</p>
+    <h2>Rares log</h2>
+    <div class="list" id="rareLog"></div>
+  </div>
 
   <h2>Accounts <small class="note">most RAP first</small></h2>
   <input id="search" type="search" placeholder="Search accounts" aria-label="Search accounts" autocomplete="off">
@@ -79,6 +104,21 @@ svg{display:block;width:100%;height:220px}
   <div class="tabs" id="dperiods"></div>
   <div class="card"><svg id="chart" role="img" aria-label="Chart of the account's history"></svg></div>
   <div class="scroll" style="margin-top:12px"><table id="dchanges"><thead><tr><th>Period</th><th>Used</th><th>Gems</th><th>RAP</th></tr></thead><tbody></tbody></table></div>
+  <h2>Rares</h2>
+  <div class="card" id="drares"></div>
+</section>
+
+<section id="admin">
+  <button class="back" id="adminBack">← Back</button>
+  <h2>Admin</h2>
+  <p class="note" id="adminStatus" role="status"></p>
+  <div class="card" id="adminKey"></div>
+  <h2>Spin tickets</h2>
+  <div class="card" id="adminTickets"></div>
+  <h2>Add a rare</h2>
+  <div class="card" id="adminAdd"></div>
+  <h2>Values and quantities</h2>
+  <div class="card" id="adminItems"></div>
 </section>
 </main>
 <script>
@@ -206,10 +246,12 @@ function drawDetail() {
     return `<tr><td>${l}</td>${cell(c == null ? null : -c)}${cell(change(s, 'g', from, to))}${cell(change(s, 'r', from, to))}</tr>`;
   }).join('') : '';
   drawChart();
+  drawAccountRares(a.name);
 }
 
 function show(name) {
   openName = name;
+  $('admin').classList.remove('open');
   $('home').hidden = !!name;
   $('detail').classList.toggle('open', !!name);
   if (name) { drawDetail(); scrollTo(0, 0); }
@@ -217,19 +259,209 @@ function show(name) {
 
 function render() {
   $('updated').textContent = `Updated ${ago(data.updated)} · ${clock(data.updated)}`;
-  drawCards(); drawChanges(); drawList();
+  drawCards(); drawChanges(); drawList(); drawRares();
   if (openName) drawDetail();
 }
 
-// On GitHub Pages (owner.github.io/repo/) the numbers live on the repo's "data" branch.
-function dataUrl() {
-  const host = location.hostname, repo = location.pathname.split('/').filter(Boolean)[0];
-  if (host.endsWith('.github.io') && repo) return `https://raw.githubusercontent.com/${host.split('.')[0]}/${repo}/data/data.json?t=${Date.now()}`;
-  return `data.json?t=${Date.now()}`;
+// ---------- rares ----------
+// rares.json on the data branch: {values:{item:value}, holdings:{account:{item:qty}}, tickets:{base,since,perHour}, log:[{t,a,i,q}]}
+let rares = null, openItem = null, adminKey = localStorage.getItem('gcAdminKey') || '';
+const MULT = {k:1e3, m:1e6, b:1e9, t:1e12, qd:1e15, qn:1e18, sx:1e21, sp:1e24, oc:1e27, no:1e30, dc:1e33};
+function parseShort(v) {
+  v = String(v).trim().replace(/[,$]/g, '');
+  if (!v) return null;
+  const m = v.match(/^(\d*\.?\d+)\s*([a-z]*)$/i);
+  if (!m) return NaN;
+  const k = m[2].toLowerCase();
+  if (k && !MULT[k]) return NaN;
+  return parseFloat(m[1]) * (k ? MULT[k] : 1);
 }
-async function load() {
+const count = n => n >= 10000 ? short(n) : String(n);
+// Tickets: the saved count plus perHour for every top of the hour since it was saved.
+function ticketCount(t = rares.tickets) {
+  const hours = Math.floor(Date.now() / 3.6e6) - Math.floor(t.since / 3600);
+  return t.base + Math.max(0, hours) * t.perHour;
+}
+function itemNames(r = rares) {
+  const set = new Set(Object.keys(r.values || {}));
+  for (const a in r.holdings) for (const i in r.holdings[a]) set.add(i);
+  return [...set];
+}
+function itemTotals() {
+  return itemNames().map(n => {
+    let q = 0; const by = [];
+    for (const a in rares.holdings) { const v = rares.holdings[a][n]; if (v > 0) { q += v; by.push([a, v]); } }
+    const val = rares.values[n] ?? null;
+    return {n, q, val, tot: val == null ? null : val * q, by: by.sort((x, y) => y[1] - x[1])};
+  }).filter(x => x.q > 0).sort((a, b) => (b.tot ?? -1) - (a.tot ?? -1) || b.q - a.q || a.n.localeCompare(b.n));
+}
+const nextHour = () => (Math.floor(Date.now() / 3.6e6) + 1) * 3600;
+
+function drawRares() {
+  $('rareSection').hidden = !rares;
+  if (!rares) return;
+  const items = itemTotals();
+  const anyVal = items.some(i => i.tot != null);
+  const totalVal = anyVal ? items.reduce((s, i) => s + (i.tot || 0), 0) : null;
+  $('rareCards').innerHTML = `<div class="card"><h3>Spin tickets</h3><div class="big">${count(ticketCount())}</div>
+      <span class="note">+${rares.tickets.perHour} every hour · next at ${clock(nextHour())}</span></div>
+    <div class="card"><h3>Rares</h3><div class="nums">
+      <div><b>${count(items.reduce((s, i) => s + i.q, 0))}</b><span>Items</span></div>
+      <div><b>${items.length}</b><span>Kinds</span></div>
+      <div><b class="cb">${anyVal ? short(totalVal) : '–'}</b><span>Total value</span></div></div></div>`;
+  $('rares').tBodies[0].innerHTML = items.map(i => `<tr class="acc" data-item="${esc(i.n)}"><td>${esc(i.n)}</td><td>${count(i.q)}</td><td>${i.val == null ? '–' : short(i.val)}</td><td>${i.tot == null ? '–' : short(i.tot)}</td></tr>` +
+    (openItem === i.n ? `<tr class="brk"><td colspan="4">${i.by.map(([a, v]) => `${esc(label(a))} ×${v}`).join(' · ')}</td></tr>` : '')).join('')
+    || '<tr><td colspan="4" class="empty">No rares yet.</td></tr>';
+  const log = (rares.log || []).slice(-25).reverse();
+  $('rareLog').innerHTML = log.map(l => `<div class="row" style="cursor:default"><strong>${esc(l.i)}${l.q > 1 ? ' ×' + l.q : ''}</strong>
+      <small>${esc(label(l.a))} · ${new Date(l.t * 1000).toLocaleString([], {month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit'})}</small></div>`).join('')
+    || '<p class="note">New rares show up here once they are added in Admin.</p>';
+}
+function drawAccountRares(name) {
+  const h = rares?.holdings?.[name];
+  const list = h ? Object.entries(h).filter(e => e[1] > 0).sort((x, y) => y[1] - x[1] || x[0].localeCompare(y[0])) : [];
+  $('drares').innerHTML = list.length ? list.map(([n, v]) => `<div>${esc(n)} <b>×${v}</b></div>`).join('') : '<span class="note">No rares listed for this account.</span>';
+}
+
+function fileUrl(name) {
+  const host = location.hostname, repo = location.pathname.split('/').filter(Boolean)[0];
+  if (host.endsWith('.github.io') && repo) return `https://raw.githubusercontent.com/${host.split('.')[0]}/${repo}/data/${name}?t=${Date.now()}`;
+  return `${name}?t=${Date.now()}`;
+}
+const REPO = (() => {
+  const host = location.hostname, repo = location.pathname.split('/').filter(Boolean)[0];
+  return host.endsWith('.github.io') && repo ? `${host.split('.')[0]}/${repo}` : 'Deebotheegoat/grand-clicker';
+})();
+async function loadRares() {
   try {
-    const r = await fetch(dataUrl(), {cache: 'no-store'});
+    const r = await fetch(fileUrl('rares.json'), {cache: 'no-store'});
+    if (!r.ok) return;
+    const next = await r.json();
+    // GitHub can serve a copy up to 5 minutes old: never replace a newer one (such as one just saved here).
+    if (rares && (next.updated || 0) < (rares.updated || 0)) return;
+    rares = next; drawRares();
+    if (openName) drawAccountRares(openName);
+  } catch (e) {}
+}
+
+// ---------- admin ----------
+const gh = (path, opts = {}) => fetch(`https://api.github.com/repos/${REPO}/contents/${path}`,
+  {...opts, cache: 'no-store', headers: {Authorization: `Bearer ${adminKey}`, Accept: 'application/vnd.github+json', ...(opts.headers || {})}});
+const fromB64 = b => decodeURIComponent(escape(atob(b.replace(/\n/g, ''))));
+const toB64 = s => btoa(unescape(encodeURIComponent(s)));
+const clone = () => JSON.parse(JSON.stringify(rares));
+function status(msg, bad) { const el = $('adminStatus'); el.textContent = msg; el.classList.toggle('bad', !!bad); }
+
+async function loadRaresFresh() {
+  if (!adminKey) return;
+  try {
+    const r = await gh('rares.json?ref=data');
+    if (r.status === 401 || r.status === 403) { status('GitHub refused that key. Forget it and paste it again.', true); return; }
+    if (!r.ok) throw new Error(r.status);
+    rares = JSON.parse(fromB64((await r.json()).content));
+    drawRares(); drawAdmin();
+  } catch (e) { status('Could not load the latest rares from GitHub.', true); }
+}
+async function saveRares(next, msg) {
+  if (!adminKey) { status('Paste your GitHub key first.', true); return false; }
+  status('Saving…');
+  try {
+    const cur = await gh('rares.json?ref=data');
+    const sha = cur.ok ? (await cur.json()).sha : undefined;
+    next.updated = Math.floor(Date.now() / 1000);
+    const body = {message: msg, branch: 'data', content: toB64(JSON.stringify(next))};
+    if (sha) body.sha = sha;
+    const r = await gh('rares.json', {method: 'PUT', body: JSON.stringify(body), headers: {'Content-Type': 'application/json'}});
+    if (!r.ok) throw new Error(r.status);
+    rares = next; drawRares(); drawAdmin();
+    status('Saved. Everyone sees it within about 5 minutes.');
+    return true;
+  } catch (e) { status(`Not saved (GitHub said ${e.message}). Check the key and try again.`, true); return false; }
+}
+function adminAccounts() {
+  const set = new Set([...(data?.accounts || []).map(a => a.name), ...Object.keys(rares?.holdings || {})]);
+  return [...set].sort((a, b) => label(a).localeCompare(label(b)));
+}
+function drawAdmin() {
+  $('adminKey').innerHTML = adminKey
+    ? `<p>Your GitHub key is saved on this device, so changes here go live for everyone.</p><button class="btn alt" id="forgetKey">Forget the key on this device</button>`
+    : `<p>To make changes, paste your GitHub key (it starts with github_pat_). It is kept on this device only.</p>
+       <div class="field"><input id="keyIn" type="password" autocomplete="off" placeholder="github_pat_…" aria-label="GitHub key" style="flex:1"><button class="btn" id="useKey">Use key</button></div>`;
+  if (!rares) { ['adminTickets', 'adminAdd', 'adminItems'].forEach(id => $(id).textContent = 'Loading…'); return; }
+  const t = rares.tickets;
+  $('adminTickets').innerHTML = `<div class="big">${count(ticketCount())}</div><p class="note">Adds ${t.perHour} at the top of every hour.</p>
+    <div class="field"><button class="btn warn" id="spun">We spun: set to 0</button></div>
+    <div class="field"><input id="tkSet" inputmode="numeric" placeholder="Set a number" aria-label="Set ticket count" style="width:10em"><button class="btn alt" id="tkSetBtn">Set</button></div>
+    <div class="field"><label>Per hour <input id="tkRate" inputmode="numeric" value="${t.perHour}" style="width:6em"></label><button class="btn alt" id="tkRateBtn">Save</button></div>`;
+  const accs = adminAccounts(), names = itemNames().sort((a, b) => a.localeCompare(b));
+  $('adminAdd').innerHTML = `<div class="field"><label>Account <select id="addAcc">${accs.map(a => `<option value="${esc(a)}">${esc(label(a))}</option>`).join('')}</select></label></div>
+    <div class="field"><input id="addItem" list="itemList" placeholder="Item name" aria-label="Item name" style="flex:1"><datalist id="itemList">${names.map(n => `<option value="${esc(n)}">`).join('')}</datalist>
+      <label>Qty <input id="addQty" inputmode="numeric" value="1" style="width:5em"></label></div>
+    <div class="field"><input id="addVal" placeholder="Value each, optional (e.g. 500Qd)" aria-label="Value each" style="flex:1"></div>
+    <button class="btn" id="addBtn">Add rare</button>`;
+  $('adminItems').innerHTML = names.map(n => {
+    const val = rares.values[n] ?? null, txt = val == null ? '' : short(val);
+    let q = 0; for (const a in rares.holdings) q += rares.holdings[a][n] || 0;
+    return `<details><summary><b>${esc(n)}</b> · ${count(q)} total · value ${val == null ? 'not set' : short(val)}</summary>
+      <div class="field"><label>Value each <input data-val="${esc(n)}" data-orig="${esc(txt)}" value="${esc(txt)}" placeholder="e.g. 500Qd" style="width:10em"></label></div>
+      <div class="qtys">${accs.map(a => `<span>${esc(label(a))}</span><input data-qty="${esc(n)}" data-acc="${esc(a)}" inputmode="numeric" value="${rares.holdings[a]?.[n] || 0}" aria-label="${esc(label(a))} quantity" style="width:6em;font-size:16px;padding:6px 8px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:inherit">`).join('')}</div></details>`;
+  }).join('') + `<div class="field" style="margin-top:12px"><button class="btn" id="saveItems">Save values and quantities</button></div>`;
+}
+function showAdmin(on) {
+  if (on) openName = null;
+  $('home').hidden = on;
+  $('detail').classList.remove('open');
+  $('admin').classList.toggle('open', on);
+  if (on) { status(''); drawAdmin(); scrollTo(0, 0); loadRaresFresh(); }
+}
+async function adminAction(id) {
+  if (id === 'useKey') {
+    const k = $('keyIn').value.trim();
+    if (!k.startsWith('github_pat_')) { status('That does not look like a GitHub key (it should start with github_pat_).', true); return; }
+    adminKey = k; localStorage.setItem('gcAdminKey', k); status('Key saved on this device.'); drawAdmin(); loadRaresFresh(); return;
+  }
+  if (id === 'forgetKey') { adminKey = ''; localStorage.removeItem('gcAdminKey'); status('Key removed from this device.'); drawAdmin(); return; }
+  if (!rares) return;
+  const now = Math.floor(Date.now() / 1000), next = clone();
+  if (id === 'spun') { next.tickets.base = 0; next.tickets.since = now; await saveRares(next, 'Spin tickets set to 0'); }
+  else if (id === 'tkSetBtn') {
+    const v = parseInt($('tkSet').value, 10);
+    if (!(v >= 0)) { status('Type a whole number of tickets.', true); return; }
+    next.tickets.base = v; next.tickets.since = now; await saveRares(next, 'Spin tickets set');
+  } else if (id === 'tkRateBtn') {
+    const v = parseInt($('tkRate').value, 10);
+    if (!(v >= 0)) { status('Type how many tickets you get per hour.', true); return; }
+    next.tickets.base = ticketCount(); next.tickets.since = now; next.tickets.perHour = v; await saveRares(next, 'Spin tickets per hour');
+  } else if (id === 'addBtn') {
+    const acc = $('addAcc').value, item = $('addItem').value.trim(), q = parseInt($('addQty').value, 10), v = parseShort($('addVal').value);
+    if (!item) { status('Type the item name.', true); return; }
+    if (!(q > 0)) { status('Qty has to be 1 or more.', true); return; }
+    if (Number.isNaN(v)) { status('Value should look like 500Qd or 1.5Qn.', true); return; }
+    (next.holdings[acc] ||= {})[item] = (next.holdings[acc][item] || 0) + q;
+    if (!(item in next.values)) next.values[item] = null;
+    if (v != null) next.values[item] = v;
+    (next.log ||= []).push({t: now, a: acc, i: item, q});
+    next.log = next.log.slice(-500);
+    await saveRares(next, `Rare: ${item} for ${acc}`);
+  } else if (id === 'saveItems') {
+    for (const el of document.querySelectorAll('[data-val]')) {
+      if (el.value.trim() === el.dataset.orig) continue;
+      const v = parseShort(el.value);
+      if (Number.isNaN(v)) { status(`${el.dataset.val}: value should look like 500Qd or 1.5Qn.`, true); el.focus(); return; }
+      next.values[el.dataset.val] = v;
+    }
+    for (const el of document.querySelectorAll('[data-qty]')) {
+      const q = parseInt(el.value, 10) || 0, a = el.dataset.acc, n = el.dataset.qty;
+      if (q > 0) (next.holdings[a] ||= {})[n] = q; else if (next.holdings[a]) delete next.holdings[a][n];
+    }
+    await saveRares(next, 'Rare values and quantities');
+  }
+}
+
+async function load() {
+  loadRares();
+  try {
+    const r = await fetch(fileUrl('data.json'), {cache: 'no-store'});
     if (!r.ok) throw new Error(r.status);
     data = await r.json();
     render();
@@ -244,8 +476,12 @@ document.addEventListener('click', e => {
   if (t.dataset.p != null) { period = +t.dataset.p; drawChanges(); }
   else if (t.dataset.f) { chartField = t.dataset.f; drawDetail(); }
   else if (t.dataset.cp) { chartPeriod = +t.dataset.cp; drawDetail(); }
+  else if (t.dataset.item != null) { openItem = openItem === t.dataset.item ? null : t.dataset.item; drawRares(); }
   else if (t.dataset.n) show(t.dataset.n);
   else if (t.id === 'back') show(null);
+  else if (t.id === 'adminBtn') showAdmin(true);
+  else if (t.id === 'adminBack') showAdmin(false);
+  else if (t.id) adminAction(t.id);
 });
 $('search').addEventListener('input', () => data && drawList());
 const ro = new ResizeObserver(() => openName && data && drawChart());
