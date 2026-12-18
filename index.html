@@ -85,8 +85,8 @@ details summary{cursor:pointer;overflow-wrap:anywhere}
 
   <h2>What changed</h2>
   <div class="tabs" id="periods"></div>
-  <div class="scroll"><table id="changes"><thead><tr><th>Account</th><th>Used</th><th>Gems</th><th>RAP</th></tr></thead><tbody></tbody></table></div>
-  <p class="note">Used = casebux used, Gems = gems made, RAP = RAP gained. Minus means it went the other way (casebux up from a RAP sale, gems spent, RAP sold). Tap an account for its chart.</p>
+  <div class="scroll"><table id="changes"><thead><tr><th>Account</th><th>Used</th><th>Gems</th><th>RAP</th><th>Sold</th></tr></thead><tbody></tbody></table></div>
+  <p class="note">Used = casebux used, Gems = gems made, RAP = RAP gained, Sold = RAP sold for casebux. Sales are left out of Used and RAP, so those show real clicking. Tap an account for its chart.</p>
 
   <h2>Accounts <small class="note">most RAP first</small></h2>
   <input id="search" type="search" placeholder="Search accounts" aria-label="Search accounts" autocomplete="off">
@@ -115,7 +115,7 @@ details summary{cursor:pointer;overflow-wrap:anywhere}
   <div class="tabs" id="dfields"></div>
   <div class="tabs" id="dperiods"></div>
   <div class="card"><svg id="chart" role="img" aria-label="Chart of the account's history"></svg></div>
-  <div class="scroll" style="margin-top:12px"><table id="dchanges"><thead><tr><th>Period</th><th>Used</th><th>Gems</th><th>RAP</th></tr></thead><tbody></tbody></table></div>
+  <div class="scroll" style="margin-top:12px"><table id="dchanges"><thead><tr><th>Period</th><th>Used</th><th>Gems</th><th>RAP</th><th>Sold</th></tr></thead><tbody></tbody></table></div>
   <h2>Rares</h2>
   <div class="card" id="drares"></div>
 </section>
@@ -152,6 +152,7 @@ function short(n) {
   const t = n >= 99.95 ? n.toFixed(0) : n >= 9.995 ? n.toFixed(1) : n.toFixed(2);
   return (neg ? '-' : '') + t + (i < 0 ? '' : SUF[i]);
 }
+const sc = n => n ? cell(n) : '<td class="note">-</td>';  // Sold: a dash when nothing was sold
 const cell = n => `<td class="${n != null && n < 0 ? 'neg' : ''}">${short(n)}</td>`;
 function ago(t) {
   const m = Math.round((Date.now() / 1000 - t) / 60);
@@ -161,7 +162,7 @@ const clock = t => new Date(t * 1000).toLocaleTimeString([], {hour: 'numeric', m
 
 // Same rule as the Discord summaries: each end is the middle of the 3 readings closest to it,
 // so one misread number cannot swing the result.
-function change(s, f, from, to) {
+function change(s, f, from, to, span) {
   const pts = [];
   for (let i = 0; i < s.t.length; i++) if (s[f][i] != null && s.t[i] >= from - 1200 && s.t[i] <= to + 1200) pts.push([s.t[i], s[f][i]]);
   if (pts.length < 2) return null;
@@ -170,7 +171,37 @@ function change(s, f, from, to) {
   let a = near(from), b = near(to);
   if (a.some(p => b.includes(p))) { a = pts.slice(0, k); b = pts.slice(-k); }
   const mid = set => set.map(p => p[1]).sort((x, y) => x - y)[Math.floor((set.length - 1) / 2)];
-  return mid(b) - mid(a);
+  const v = mid(b) - mid(a);
+  return span ? {v, a: Math.max(...a.map(p => p[0])), b: Math.min(...b.map(p => p[0]))} : v;
+}
+// Same as the Discord summaries: selling RAP gives exactly that much casebux, and casebux otherwise only
+// goes down, so a casebux jump between readings is a sale (the jump plus what was spent meanwhile).
+// A jump that falls straight back on the next reading is a misread.
+function sold(s, from, to) {
+  const pts = [];
+  for (let i = 0; i < s.t.length; i++) if (s.c[i] > 0 && s.t[i] >= from - 1200 && s.t[i] <= to + 300) pts.push([s.t[i], s.c[i]]);
+  if (pts.length < 2) return 0;
+  const rates = [];
+  for (let i = 1; i < pts.length; i++) { const m = (pts[i][0] - pts[i - 1][0]) / 60, d = pts[i - 1][1] - pts[i][1]; if (m > 0 && d >= 0) rates.push(d / m); }
+  rates.sort((a, b) => a - b);
+  const rate = rates.length ? rates[Math.floor((rates.length - 1) / 2)] : 0;
+  let total = 0;
+  for (let i = 1; i < pts.length; i++) {
+    const [ta, a] = pts[i - 1], [tb, b] = pts[i];
+    if (tb <= from || tb > to) continue;
+    const rise = b - a;
+    if (rise <= a * 0.01) continue;
+    if (i + 1 < pts.length && pts[i + 1][1] < a + rise * 0.5) continue;
+    total += rise + rate * (tb - ta) / 60;
+  }
+  return total;
+}
+// Used and RAP with sales added back, so they show real clicking.
+function acct(s, from, to) {
+  // A sale is added back only where the readings used are on both sides of it.
+  const c = change(s, 'c', from, to, true), r = change(s, 'r', from, to, true), sd = sold(s, from, to);
+  const inside = x => x ? sold(s, Math.max(from, x.a), Math.min(to, x.b)) : 0;
+  return {used: c ? inside(c) - c.v : null, g: change(s, 'g', from, to), r: r ? r.v + inside(r) : null, sold: sd || null};
 }
 function range(p) {
   const to = data.updated;
@@ -200,16 +231,15 @@ function drawChanges() {
   for (const pc of pcs()) {
     const rows = data.accounts.filter(a => a.pc === pc).map(a => {
       const s = data.series[a.name]; if (!s) return null;
-      const c = change(s, 'c', from, to);
-      return {name: a.name, used: c == null ? null : -c, g: change(s, 'g', from, to), r: change(s, 'r', from, to)};
+      return {name: a.name, ...acct(s, from, to)};
     }).filter(r => r && (r.used != null || r.g != null || r.r != null));
     if (!rows.length) continue;
     all.push(...rows);
-    html += rows.map(r => `<tr class="acc" data-n="${esc(r.name)}"><td>${esc(label(r.name))}</td>${cell(r.used)}${cell(r.g)}${cell(r.r)}</tr>`).join('');
-    html += `<tr class="sub"><td>${esc(pc)} total</td>${cell(sum(rows, 'used'))}${cell(sum(rows, 'g'))}${cell(sum(rows, 'r'))}</tr>`;
+    html += rows.map(r => `<tr class="acc" data-n="${esc(r.name)}"><td>${esc(label(r.name))}</td>${cell(r.used)}${cell(r.g)}${cell(r.r)}${sc(r.sold)}</tr>`).join('');
+    html += `<tr class="sub"><td>${esc(pc)} total</td>${cell(sum(rows, 'used'))}${cell(sum(rows, 'g'))}${cell(sum(rows, 'r'))}${sc(sum(rows, 'sold'))}</tr>`;
   }
-  if (pcs().length > 1 && all.length) html += `<tr class="all"><td>Both total</td>${cell(sum(all, 'used'))}${cell(sum(all, 'g'))}${cell(sum(all, 'r'))}</tr>`;
-  $('changes').tBodies[0].innerHTML = html || '<tr><td colspan="4" class="empty">Not enough readings for this period yet.</td></tr>';
+  if (pcs().length > 1 && all.length) html += `<tr class="all"><td>Both total</td>${cell(sum(all, 'used'))}${cell(sum(all, 'g'))}${cell(sum(all, 'r'))}${sc(sum(all, 'sold'))}</tr>`;
+  $('changes').tBodies[0].innerHTML = html || '<tr><td colspan="5" class="empty">Not enough readings for this period yet.</td></tr>';
 }
 
 function drawList() {
@@ -254,8 +284,8 @@ function drawDetail() {
   $('dperiods').innerHTML = [['8 hours', 8 * 3600], ['24 hours', 86400], ['7 days', 7 * 86400]].map(([l, p]) => `<button data-cp="${p}" aria-pressed="${p === chartPeriod}">${l}</button>`).join('');
   const s = data.series[a.name];
   $('dchanges').tBodies[0].innerHTML = s ? PERIODS.map(([l, p]) => {
-    const [from, to] = range(p), c = change(s, 'c', from, to);
-    return `<tr><td>${l}</td>${cell(c == null ? null : -c)}${cell(change(s, 'g', from, to))}${cell(change(s, 'r', from, to))}</tr>`;
+    const [from, to] = range(p), x = acct(s, from, to);
+    return `<tr><td>${l}</td>${cell(x.used)}${cell(x.g)}${cell(x.r)}${sc(x.sold)}</tr>`;
   }).join('') : '';
   drawChart();
   drawAccountRares(a.name);
