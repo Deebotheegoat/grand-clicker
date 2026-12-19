@@ -118,9 +118,6 @@ details summary{cursor:pointer;overflow-wrap:anywhere}
     <p class="note" id="sellNote"></p>
     <h2>By account</h2>
     <div class="scroll"><table id="sellAccounts"><thead><tr><th>Account</th><th>USD</th><th>Casebux</th><th>RAP</th><th>Rares</th></tr></thead><tbody></tbody></table></div>
-    <h2>Accounts for sale</h2>
-    <div class="scroll"><table id="sellAccs"><thead><tr><th>Empty account</th><th>Price</th><th>Passes</th><th>Cases</th></tr></thead><tbody></tbody></table></div>
-    <p class="note" id="sellAccsNote"></p>
     <h2>Price per rare</h2>
     <div class="scroll"><table id="sellItems"><thead><tr><th>Item</th><th>Qty</th><th>Each</th><th>All</th></tr></thead><tbody></tbody></table></div>
   </div>
@@ -151,8 +148,6 @@ details summary{cursor:pointer;overflow-wrap:anywhere}
   <div class="card" id="adminPace"></div>
   <h2>Selling</h2>
   <div class="card" id="adminSell"></div>
-  <h2>Accounts for sale</h2>
-  <div class="card" id="adminAccs"></div>
   <h2>Add a rare</h2>
   <div class="card" id="adminAdd"></div>
   <h2>Values and quantities</h2>
@@ -476,29 +471,8 @@ function sellRows() {
   return rows.map(x => ({...x, tot: x.c + x.r + x.i})).filter(x => x.tot >= QN / 1000).sort(  // under 0.001Qn is not worth a row
 (a, b) => b.tot - a.tot);
 }
-// Accounts sold empty: passes (Robux x dollars per 1,000 x resale %) + cases per opening x dollars per case.
-// A price typed for an account is used instead. Kept in rares.json as sell.accts; these are the starting values.
-const ACCTS = {robux: 1761, per1k: 10, pct: 50, perCase: 0.025, list: {CrisJanson: {cases: 800, price: 150}, Justice4Ratio: {}, Jackpot0fTheYear: {}, JackpotWinningMan: {},
-  misoajon: {}, Deinondupe1: {}, InfiniteGaes: {}, StoragingAss: {}, RoiAintAGamer0614: {}}};
-const acctSet = () => rares?.sell?.accts || ACCTS;
-const money = d => '$' + d.toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2});
-function acctRows() {
-  const s = acctSet(), pass = s.robux / 1000 * s.per1k * s.pct / 100;
-  return Object.entries(s.list).map(([name, a]) => {
-    const cases = a.cases != null ? a.cases * s.perCase : null;
-    return {name, pass, cases, n: a.cases, fixed: a.price != null, price: a.price ?? pass + (cases || 0)};
-  }).sort((a, b) => b.price - a.price || a.name.localeCompare(b.name));
-}
-function drawAccs() {
-  const rows = acctRows(), missing = rows.filter(r => r.n == null && !r.fixed).length, s = acctSet();
-  $('sellAccs').tBodies[0].innerHTML = rows.map(r => `<tr><td>${esc(label(r.name))}</td><td>${money(r.price)}${r.fixed ? ' <small class="note">set</small>' : ''}</td><td>${money(r.pass)}</td><td>${r.n == null ? '?' : `${r.n} = ${money(r.cases)}`}</td></tr>`).join('') +
-    `<tr class="all"><td>${rows.length} accounts</td><td>${money(rows.reduce((t, r) => t + r.price, 0))}</td><td></td><td></td></tr>`;
-  $('sellAccsNote').textContent = `With no items on them, and not part of the totals above. Passes = ${s.robux.toLocaleString('en-US')} Robux at $${s.per1k} per 1,000, times ${s.pct}%.` +
-    (missing ? ` ${missing} accounts have no case count yet, so their price is passes only.` : '') + ' "Set" = a price picked by hand.';
-}
 function drawSelling() {
   if (!data || !rares) return;
-  drawAccs();
   const {price, extra} = sellSet(), rows = sellRows(), tot = (list, k) => list.reduce((t, x) => t + x[k], 0);
   const groups = pcs().map(pc => { const list = rows.filter(x => x.pc === pc); return {pc, list, extra: pc === data.main ? extra : 0}; }).filter(g => g.list.length);
   const all = tot(rows, 'tot') + extra;
@@ -586,7 +560,7 @@ function drawAdmin() {
     ? `<p>Your GitHub key is saved on this device, so changes here go live for everyone.</p><button class="btn alt" id="forgetKey">Forget the key on this device</button>`
     : `<p>To make changes, paste your GitHub key (it starts with github_pat_). It is kept on this device only.</p>
        <div class="field"><input id="keyIn" type="password" autocomplete="off" placeholder="github_pat_…" aria-label="GitHub key" style="flex:1"><button class="btn" id="useKey">Use key</button></div>`;
-  if (!rares) { ['adminTickets', 'adminPace', 'adminSell', 'adminAccs', 'adminAdd', 'adminItems'].forEach(id => $(id).textContent = 'Loading…'); return; }
+  if (!rares) { ['adminTickets', 'adminPace', 'adminSell', 'adminAdd', 'adminItems'].forEach(id => $(id).textContent = 'Loading…'); return; }
   const t = rares.tickets;
   $('adminTickets').innerHTML = `<div class="big">${count(ticketCount())}</div><p class="note">Adds ${t.perHour} at the top of every hour.</p>
     <div class="field"><button class="btn warn" id="spun">We spun: set to 0</button></div>
@@ -599,13 +573,6 @@ function drawAdmin() {
   $('adminSell').innerHTML = `<div class="field"><label>Dollars per 1Qn <input id="sellPrice" inputmode="decimal" value="${sell.price}" style="width:6em"></label></div>
     <div class="field"><label>Extra the site cannot see <input id="sellExtra" value="${sell.extra ? esc(short(sell.extra)) : '0'}" placeholder="e.g. 62Qn" style="width:8em"></label></div>
     <button class="btn" id="sellSave">Save</button>`;
-  const ac = acctSet(), num = (id, l, v) => `<div class="field"><label>${l} <input id="${id}" inputmode="decimal" value="${v}" style="width:6em"></label></div>`;
-  $('adminAccs').innerHTML = num('acRobux', 'Robux in passes', ac.robux) + num('acPer1k', 'Dollars per 1,000 Robux', ac.per1k) + num('acPct', 'Resale %', ac.pct) + num('acPerCase', 'Dollars per case', ac.perCase) +
-    `<p class="note">Cases = how many the account opens at once. Set price = use this instead of the worked out one; leave it empty to work it out.</p>
-    <div class="scroll"><table><thead><tr><th>Account</th><th>Cases</th><th>Set price</th></tr></thead><tbody>${Object.entries(ac.list).map(([n, a]) =>
-      `<tr data-ac="${esc(n)}"><td>${esc(n)}</td><td><input data-k="cases" inputmode="numeric" value="${a.cases ?? ''}" aria-label="${esc(n)} cases" style="width:5em"></td><td><input data-k="price" inputmode="decimal" value="${a.price ?? ''}" aria-label="${esc(n)} set price" style="width:5em"></td></tr>`).join('')}</tbody></table></div>
-    <div class="field"><input id="acNew" placeholder="Add an account name" aria-label="Add an account name" style="flex:1"></div>
-    <button class="btn" id="acSave">Save</button>`;
   const accs = adminAccounts(), names = itemNames().sort((a, b) => a.localeCompare(b));
   $('adminAdd').innerHTML = `<div class="field"><label>Account <select id="addAcc">${accs.map(a => `<option value="${esc(a)}">${esc(label(a))}</option>`).join('')}</select></label></div>
     <div class="field"><input id="addItem" list="itemList" placeholder="Item name" aria-label="Item name" style="flex:1"><datalist id="itemList">${names.map(n => `<option value="${esc(n)}">`).join('')}</datalist>
@@ -675,22 +642,7 @@ async function adminAction(id) {
     const extra = raw === $('sellExtra').defaultValue ? sellSet().extra : (parseShort(raw) ?? 0);
     if (!(price >= 0)) { status('Type the dollars per 1Qn, like 0.70.', true); return; }
     if (Number.isNaN(extra)) { status('Extra should look like 62Qn.', true); return; }
-    next.sell = {...next.sell, price, extra}; await saveRares(next, 'Selling price and extra');
-  } else if (id === 'acSave') {
-    const val = el => { const t = el.value.trim().replace(/[$,]/g, ''); return t === '' ? null : Number(t); }, bad = v => v != null && !(v >= 0);
-    const a = {robux: val($('acRobux')), per1k: val($('acPer1k')), pct: val($('acPct')), perCase: val($('acPerCase')), list: {}};
-    if ([a.robux, a.per1k, a.pct, a.perCase].some(v => v == null || bad(v))) { status('The top four boxes all need a number.', true); return; }
-    for (const tr of document.querySelectorAll('[data-ac]')) {
-      const o = a.list[tr.dataset.ac] = {};
-      for (const el of tr.querySelectorAll('input')) {
-        const v = val(el);
-        if (bad(v)) { status(`${tr.dataset.ac}: type a number or leave it empty.`, true); el.focus(); return; }
-        if (v != null) o[el.dataset.k] = v;
-      }
-    }
-    const add = $('acNew').value.trim();
-    if (add) a.list[add] ||= {};
-    next.sell = {...next.sell, accts: a}; await saveRares(next, 'Account prices');
+    next.sell = {price, extra}; await saveRares(next, 'Selling price and extra');
   } else if (id === 'addBtn') {
     const acc = $('addAcc').value, item = $('addItem').value.trim(), q = parseInt($('addQty').value, 10), v = parseShort($('addVal').value);
     if (!item) { status('Type the item name.', true); return; }
