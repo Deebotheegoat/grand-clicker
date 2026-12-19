@@ -80,6 +80,7 @@ details summary{cursor:pointer;overflow-wrap:anywhere}
   <div class="maintabs" role="tablist">
     <button role="tab" id="tabStats" data-tab="stats" aria-selected="true">Stats</button>
     <button role="tab" id="tabRares" data-tab="rares" aria-selected="false">Rares</button>
+    <button role="tab" id="tabSelling" data-tab="selling" aria-selected="false">Selling</button>
   </div>
   <div id="statsTab">
   <div class="cards" id="cards"></div>
@@ -109,6 +110,17 @@ details summary{cursor:pointer;overflow-wrap:anywhere}
     <h2>Rares log</h2>
     <div class="list" id="rareLog"></div>
   </div>
+
+  <div id="sellingTab" hidden>
+    <div class="cards" id="sellCards"><p class="note">Loading…</p></div>
+    <h2>What it is made of</h2>
+    <div class="scroll"><table id="sellParts"><thead><tr><th>Type</th><th>Worth</th><th>USD</th></tr></thead><tbody></tbody></table></div>
+    <p class="note" id="sellNote"></p>
+    <h2>By account</h2>
+    <div class="scroll"><table id="sellAccounts"><thead><tr><th>Account</th><th>USD</th><th>Casebux</th><th>RAP</th><th>Rares</th></tr></thead><tbody></tbody></table></div>
+    <h2>Price per rare</h2>
+    <div class="scroll"><table id="sellItems"><thead><tr><th>Item</th><th>Qty</th><th>Each</th><th>All</th></tr></thead><tbody></tbody></table></div>
+  </div>
 </section>
 
 <section id="detail">
@@ -134,6 +146,8 @@ details summary{cursor:pointer;overflow-wrap:anywhere}
   <div class="card" id="adminTickets"></div>
   <h2>Casebux runway</h2>
   <div class="card" id="adminPace"></div>
+  <h2>Selling</h2>
+  <div class="card" id="adminSell"></div>
   <h2>Add a rare</h2>
   <div class="card" id="adminAdd"></div>
   <h2>Values and quantities</h2>
@@ -373,7 +387,7 @@ function show(name) {
 
 function render() {
   $('updated').textContent = `Updated ${ago(data.updated)} · ${clock(data.updated)}`;
-  drawCards(); drawChanges(); drawRunway(); drawList(); drawRares();
+  drawCards(); drawChanges(); drawRunway(); drawList(); drawRares(); drawSelling();
   if (openName) drawDetail();
 }
 
@@ -413,6 +427,7 @@ const nextHour = () => (Math.floor(Date.now() / 3.6e6) + 1) * 3600;
 
 function drawRares() {
   if (data) drawRunway();   // its start time is kept with the rares
+  drawSelling();
   $('rareSection').hidden = !!rares;
   $('rareSection').textContent = 'Loading rares…';
   if (!rares) return;
@@ -429,6 +444,51 @@ function drawRares() {
   $('rareLog').innerHTML = log.map(l => `<div class="row" style="cursor:default"><strong>${esc(l.i)}${l.q > 1 ? ' ×' + l.q : ''}</strong>
       <small>${esc(label(l.a))} · ${new Date(l.t * 1000).toLocaleString([], {month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit'})}</small></div>`).join('')
     || '<p class="note">New rares show up here once they are added in Admin.</p>';
+}
+// ---------- selling ----------
+// Everything in dollars: casebux + RAP + rares, plus an amount the site cannot see. The price per 1Qn and
+// that extra amount are set in Admin (kept in rares.json as sell:{price,extra}); these are the starting values.
+const sellSet = () => ({price: 0.7, extra: 62 * QN, ...(rares?.sell || {})});
+const qn = n => (n / QN).toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2}) + 'Qn';
+const usd = n => { const d = n / QN * sellSet().price; return d > 0 && d < 0.01 ? '<$0.01' : '$' + d.toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2}); };
+// The account's latest number, or the last one that was read if the newest reading missed it.
+function lastKnown(a, f) {
+  if (a[f] != null) return a[f];
+  const v = data.series[a.name]?.[f] || [];
+  for (let i = v.length - 1; i >= 0; i--) if (v[i] != null) return v[i];
+  return 0;
+}
+function sellRows() {
+  // Offline accounts still own their stuff, so they count. Unnamed windows are copies of a named account.
+  const rows = data.accounts.filter(a => !/^Unnamed window/.test(a.name)).map(a => ({name: a.name, pc: a.pc, c: lastKnown(a, 'c'), r: lastKnown(a, 'r'), i: 0}));
+  for (const [name, items] of Object.entries(rares.holdings)) {
+    let v = 0;
+    for (const [n, q] of Object.entries(items)) if (q > 0) v += q * (rares.values[n] || 0);
+    let row = rows.find(x => x.name === name);
+    if (!row) rows.push(row = {name, pc: data.main, c: 0, r: 0, i: 0});
+    row.i = v;
+  }
+  return rows.map(x => ({...x, tot: x.c + x.r + x.i})).filter(x => x.tot >= QN / 1000).sort(  // under 0.001Qn is not worth a row
+(a, b) => b.tot - a.tot);
+}
+function drawSelling() {
+  if (!data || !rares) return;
+  const {price, extra} = sellSet(), rows = sellRows(), tot = (list, k) => list.reduce((t, x) => t + x[k], 0);
+  const groups = pcs().map(pc => { const list = rows.filter(x => x.pc === pc); return {pc, list, extra: pc === data.main ? extra : 0}; }).filter(g => g.list.length);
+  const all = tot(rows, 'tot') + extra;
+  $('sellCards').innerHTML = `<div class="card"><h3>Everything</h3><div class="big cb">${usd(all)}</div><span class="note">${qn(all)} at $${price.toFixed(2)} per 1Qn</span></div>` +
+    (groups.length > 1 ? groups.map(g => { const v = tot(g.list, 'tot') + g.extra; return `<div class="card"><h3>${esc(g.pc)}</h3><div class="big">${usd(v)}</div><span class="note">${qn(v)}${g.extra ? `, with the extra ${qn(g.extra)}` : ''}</span></div>`; }).join('') : '');
+  const line = (n, v, cls = '') => `<tr class="${cls}"><td>${n}</td><td>${qn(v)}</td><td>${usd(v)}</td></tr>`;
+  $('sellParts').tBodies[0].innerHTML = line('Casebux', tot(rows, 'c')) + line('RAP', tot(rows, 'r')) + line('Rares', tot(rows, 'i')) +
+    (extra ? line(`Extra (${esc(data.main)})`, extra) : '') + line('Total', all, 'all');
+  const missing = itemTotals().filter(i => i.val == null).length;
+  $('sellNote').textContent = 'Extra = what you have that the site cannot see. Gems and spin tickets are not counted.' + (missing ? ` ${missing} rares have no value yet, so they count as $0.` : '') + ' The price and the extra are set in Admin.';
+  const row = (n, x, cls = '', attr = '') => `<tr class="${cls}"${attr}><td>${esc(n)}</td><td>${usd(x.tot)}</td><td>${short(x.c)}</td><td>${short(x.r)}</td><td>${short(x.i)}</td></tr>`;
+  $('sellAccounts').tBodies[0].innerHTML = groups.map(g => g.list.map(x => row(label(x.name), x)).join('') +
+    (g.extra ? `<tr><td>Extra</td><td>${usd(g.extra)}</td><td colspan="3">${qn(g.extra)}</td></tr>` : '') +
+    row(`${g.pc} total`, {c: tot(g.list, 'c'), r: tot(g.list, 'r'), i: tot(g.list, 'i'), tot: tot(g.list, 'tot') + g.extra}, 'sub')).join('');
+  $('sellItems').tBodies[0].innerHTML = itemTotals().filter(i => i.val !== 0).map(i => `<tr><td>${esc(i.n)}</td><td>${count(i.q)}</td><td>${i.val == null ? '–' : usd(i.val)}</td><td>${i.tot == null ? '–' : usd(i.tot)}</td></tr>`).join('')
+    || '<tr><td colspan="4" class="empty">No rares yet.</td></tr>';
 }
 function drawAccountRares(name) {
   const h = rares?.holdings?.[name];
@@ -500,7 +560,7 @@ function drawAdmin() {
     ? `<p>Your GitHub key is saved on this device, so changes here go live for everyone.</p><button class="btn alt" id="forgetKey">Forget the key on this device</button>`
     : `<p>To make changes, paste your GitHub key (it starts with github_pat_). It is kept on this device only.</p>
        <div class="field"><input id="keyIn" type="password" autocomplete="off" placeholder="github_pat_…" aria-label="GitHub key" style="flex:1"><button class="btn" id="useKey">Use key</button></div>`;
-  if (!rares) { ['adminTickets', 'adminPace', 'adminAdd', 'adminItems'].forEach(id => $(id).textContent = 'Loading…'); return; }
+  if (!rares) { ['adminTickets', 'adminPace', 'adminSell', 'adminAdd', 'adminItems'].forEach(id => $(id).textContent = 'Loading…'); return; }
   const t = rares.tickets;
   $('adminTickets').innerHTML = `<div class="big">${count(ticketCount())}</div><p class="note">Adds ${t.perHour} at the top of every hour.</p>
     <div class="field"><button class="btn warn" id="spun">We spun: set to 0</button></div>
@@ -509,6 +569,10 @@ function drawAdmin() {
   $('adminPace').innerHTML = `<p>${rares.paceFrom ? `Counting since ${esc(new Date(rares.paceFrom * 1000).toLocaleString([], {weekday: 'short', hour: 'numeric', minute: '2-digit'}))}.` : 'Using the last 3 hours.'}
     The runway table (time to 1Qn, time and casebux per 1Qn RAP) is worked out from then.</p>
     <div class="field"><button class="btn" id="paceNow">Start counting now</button>${rares.paceFrom ? '<button class="btn alt" id="paceOff">Back to last 3 hours</button>' : ''}</div>`;
+  const sell = sellSet();
+  $('adminSell').innerHTML = `<div class="field"><label>Dollars per 1Qn <input id="sellPrice" inputmode="decimal" value="${sell.price}" style="width:6em"></label></div>
+    <div class="field"><label>Extra the site cannot see <input id="sellExtra" value="${sell.extra ? esc(short(sell.extra)) : '0'}" placeholder="e.g. 62Qn" style="width:8em"></label></div>
+    <button class="btn" id="sellSave">Save</button>`;
   const accs = adminAccounts(), names = itemNames().sort((a, b) => a.localeCompare(b));
   $('adminAdd').innerHTML = `<div class="field"><label>Account <select id="addAcc">${accs.map(a => `<option value="${esc(a)}">${esc(label(a))}</option>`).join('')}</select></label></div>
     <div class="field"><input id="addItem" list="itemList" placeholder="Item name" aria-label="Item name" style="flex:1"><datalist id="itemList">${names.map(n => `<option value="${esc(n)}">`).join('')}</datalist>
@@ -572,6 +636,13 @@ async function adminAction(id) {
     const v = parseInt($('tkRate').value, 10);
     if (!(v >= 0)) { status('Type how many tickets you get per hour.', true); return; }
     next.tickets.base = ticketCount(); next.tickets.since = now; next.tickets.perHour = v; await saveRares(next, 'Spin tickets per hour');
+  } else if (id === 'sellSave') {
+    const price = parseFloat($('sellPrice').value.replace('$', '')), raw = $('sellExtra').value.trim();
+    // An untouched box keeps the exact saved amount, not the rounded one shown.
+    const extra = raw === $('sellExtra').defaultValue ? sellSet().extra : (parseShort(raw) ?? 0);
+    if (!(price >= 0)) { status('Type the dollars per 1Qn, like 0.70.', true); return; }
+    if (Number.isNaN(extra)) { status('Extra should look like 62Qn.', true); return; }
+    next.sell = {price, extra}; await saveRares(next, 'Selling price and extra');
   } else if (id === 'addBtn') {
     const acc = $('addAcc').value, item = $('addItem').value.trim(), q = parseInt($('addQty').value, 10), v = parseShort($('addVal').value);
     if (!item) { status('Type the item name.', true); return; }
@@ -599,10 +670,11 @@ async function adminAction(id) {
 }
 
 function setTab(tab) {
-  const r = tab === 'rares';
-  $('statsTab').hidden = r; $('raresTab').hidden = !r;
-  $('tabStats').setAttribute('aria-selected', !r); $('tabRares').setAttribute('aria-selected', r);
-  history.replaceState(null, '', r ? '#rares' : location.pathname + location.search);
+  for (const [t, id] of [['stats', 'Stats'], ['rares', 'Rares'], ['selling', 'Selling']]) {
+    $(t + 'Tab').hidden = t !== tab;
+    $('tab' + id).setAttribute('aria-selected', t === tab);
+  }
+  history.replaceState(null, '', tab === 'stats' ? location.pathname + location.search : '#' + tab);
 }
 
 async function load() {
@@ -634,7 +706,7 @@ document.addEventListener('click', e => {
 $('search').addEventListener('input', () => data && drawList());
 const ro = new ResizeObserver(() => openName && data && drawChart());
 ro.observe($('chart'));
-if (location.hash === '#rares') setTab('rares');
+if (['#rares', '#selling'].includes(location.hash)) setTab(location.hash.slice(1));
 load();
 setInterval(load, 120000);
 }
