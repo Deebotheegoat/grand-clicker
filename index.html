@@ -68,8 +68,9 @@ details summary{cursor:pointer;overflow-wrap:anywhere}
 .qtys{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px 10px;align-items:center}
 #adminStatus.bad{color:var(--bad)}
 .maintabs{display:flex;gap:6px;margin:0 0 14px;position:relative}
-.maintabs button{flex:1;border:1px solid var(--line);background:var(--card);border-radius:12px;padding:10px 14px;min-height:46px;font:600 17px Fredoka,Inter,sans-serif;cursor:pointer}
+.maintabs button{flex:1;border:1px solid var(--line);background:var(--card);border-radius:12px;padding:10px 6px;min-height:46px;font:600 17px Fredoka,Inter,sans-serif;cursor:pointer}
 .maintabs button[aria-selected=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.goal{width:100%;font:600 22px/1.2 Inter,sans-serif;padding:12px 14px;border-radius:12px;border:1px solid var(--line);background:var(--bg);margin:6px 0 10px}
 .empty{padding:30px 16px;text-align:center;color:var(--soft)}
 </style>
 </head>
@@ -81,6 +82,7 @@ details summary{cursor:pointer;overflow-wrap:anywhere}
     <button role="tab" id="tabStats" data-tab="stats" aria-selected="true">Stats</button>
     <button role="tab" id="tabRares" data-tab="rares" aria-selected="false">Rares</button>
     <button role="tab" id="tabSelling" data-tab="selling" aria-selected="false">Selling</button>
+    <button role="tab" id="tabMrc" data-tab="mrc" aria-selected="false">MrC</button>
   </div>
   <div id="statsTab">
   <div class="cards" id="cards"></div>
@@ -109,6 +111,24 @@ details summary{cursor:pointer;overflow-wrap:anywhere}
     <p class="note">All accounts added together. Tap an item to see who has it. Values are set in Admin.</p>
     <h2>Rares log</h2>
     <div class="list" id="rareLog"></div>
+  </div>
+
+  <div id="mrcTab" hidden>
+    <p class="note card" id="mNone">No numbers from MrC yet. They show up here once his tracker is running.</p>
+    <div id="mMain" hidden>
+    <div class="cards" id="mCards"></div>
+    <h2>Gem goal</h2>
+    <div class="card">
+      <label class="note" for="mGoal">Gems you want in total, across all your accounts</label>
+      <input id="mGoal" class="goal" inputmode="text" placeholder="e.g. 1M or 750,000" autocomplete="off">
+      <div class="tabs" id="mQuick"></div>
+      <div id="mResult" role="status"></div>
+    </div>
+    <h2>Accounts</h2>
+    <div class="tabs" id="mPeriods"></div>
+    <div class="scroll"><table id="mAccounts"><thead><tr><th>Account</th><th>Gems</th><th>Made</th><th>Per hour</th><th>RAP</th><th>RAP gained</th><th>Casebux</th></tr></thead><tbody></tbody></table></div>
+    <p class="note">Gems = what the account has now. Made = gems made in the time picked; gems spent are not taken off. Most gems made first. Swipe the table for more.</p>
+    </div>
   </div>
 
   <div id="sellingTab" hidden>
@@ -669,8 +689,85 @@ async function adminAction(id) {
   }
 }
 
+// ---------- MrC ----------
+// His own file (mrc.json, same shape as data.json). Nothing here is added to our numbers, or ours to his.
+let mrc = null, mPeriod = 3600;
+const M_PACE = 3 * 3600;
+// Gems made in a span: every rise is gems made, every drop is gems spent. A reading far off from both
+// the one before and the one after is a misread and is skipped.
+function gemFlow(s, from, to) {
+  const pts = [];
+  for (let i = 0; i < s.t.length; i++) if (s.g[i] != null && s.t[i] >= from - 300 && s.t[i] <= to + 300) pts.push([s.t[i], s.g[i]]);
+  const good = pts.filter(([, v], i) => {
+    if (i > 0 && i < pts.length - 1) {
+      const a = pts[i - 1][1], b = pts[i + 1][1], out = Math.min(Math.abs(v - a), Math.abs(v - b));
+      if (((v > a && v > b) || (v < a && v < b)) && out > Math.max(3000, 2 * Math.abs(b - a))) return false;
+    }
+    if (i > 0 && i === pts.length - 1 && Math.abs(v - pts[i - 1][1]) > Math.max(20000, 0.5 * pts[i - 1][1])) return false;
+    return true;
+  });
+  if (good.length < 2) return null;
+  let made = 0;
+  for (let i = 1; i < good.length; i++) made += Math.max(0, good[i][1] - good[i - 1][1]);
+  const hours = (good[good.length - 1][0] - good[0][0]) / 3600;
+  return {made, hours, rate: hours >= 0.3 ? made / hours : null};
+}
+const mOnline = () => { const now = Math.max(...mrc.accounts.map(a => a.last)); return mrc.accounts.filter(a => now - a.last <= 1800); };
+// Gems an hour for all his running accounts together, over the last 3 hours.
+function mPace() {
+  const to = Math.max(...mrc.accounts.map(a => a.last));
+  const rates = mOnline().map(a => gemFlow(mrc.series[a.name], to - M_PACE, to)?.rate).filter(r => r != null);
+  return {rate: rates.reduce((a, b) => a + b, 0), n: rates.length};
+}
+function drawGoal() {
+  if (!mrc?.accounts.length) return;
+  const goal = parseShort($('mGoal').value), out = $('mResult');
+  $('mQuick').innerHTML = ['500K', '1M', '2M', '5M', '10M'].map(g => `<button data-goal="${g}" aria-pressed="${parseShort(g) === goal}">${g}</button>`).join('');
+  if (goal == null) { out.innerHTML = '<p class="note">Type an amount to see how long it takes.</p>'; return; }
+  if (!(goal > 0)) { out.innerHTML = '<p class="note neg">Type it like 750000, 750K or 1.5M.</p>'; return; }
+  const accs = mOnline(), have = sum(accs, 'g') || 0, {rate, n} = mPace(), need = goal - have;
+  if (need <= 0) { out.innerHTML = `<div class="big gem">Already there</div><p class="note">Your accounts have ${short(have)} gems together, ${short(-need)} over ${short(goal)}.</p>`; return; }
+  if (!(rate > 0)) { out.innerHTML = `<div class="big">?</div><p class="note">${short(need)} gems to go. It needs about 20 minutes of readings with gems going up to work out the time.</p>`; return; }
+  const h = need / rate, at = new Date(Date.now() + h * 3.6e6);
+  const when = at.toLocaleString([], h < 144 ? {weekday: 'short', hour: 'numeric', minute: '2-digit'} : {month: 'short', day: 'numeric', year: 'numeric'});
+  out.innerHTML = `<div class="big gem">${dur(h)}</div><p>Around <b>${esc(when)}</b> if all ${n} accounts keep going.</p>
+    <p class="note">You have ${short(have)}, so ${short(need)} to go at ${short(rate)} an hour (last 3 hours). Gems you spend on the way add time. Making ${short(goal)} new gems on top of what you have: ${dur(goal / rate)}.</p>`;
+}
+function goalChanged() { localStorage.setItem('gcMrcGoal', $('mGoal').value); drawGoal(); }
+function drawMrc() {
+  const has = !!mrc?.accounts.length;
+  $('mNone').hidden = has; $('mMain').hidden = !has;
+  if (!has) return;
+  const accs = mOnline(), to = Math.max(...mrc.accounts.map(a => a.last)), {rate, n} = mPace();
+  $('mCards').innerHTML = `<div class="card"><h3>MrC <small class="note">${accs.length} accounts · read ${ago(to)}</small></h3><div class="nums">
+    <div><b class="gem">${short(sum(accs, 'g'))}</b><span>Gems</span></div>
+    <div><b class="gem">${n ? short(rate) : '?'}</b><span>Gems an hour</span></div>
+    <div><b class="rap">${short(sum(accs, 'r'))}</b><span>RAP</span></div></div></div>`;
+  $('mPeriods').innerHTML = PERIODS.map(([l, p]) => `<button data-mp="${p}" aria-pressed="${p === mPeriod}">${l}</button>`).join('');
+  const day = new Date(to * 1000); day.setHours(0, 0, 0, 0);
+  const from = mPeriod ? to - mPeriod : day.getTime() / 1000;
+  const rows = accs.map(a => {
+    const s = mrc.series[a.name], f = gemFlow(s, from, to), x = acct(s, from, to);
+    return {name: a.name, g: a.g, made: f ? f.made : null, rate: f ? f.rate : null, r: a.r, gain: x.r, c: a.c};
+  }).sort((a, b) => (b.made ?? -1) - (a.made ?? -1) || label(a.name).localeCompare(label(b.name)));
+  const line = (nm, x, cls = '') => `<tr class="${cls}"><td>${esc(nm)}</td>${['g', 'made', 'rate', 'r', 'gain', 'c'].map(k => cell(x[k])).join('')}</tr>`;
+  const all = {}; for (const k of ['g', 'made', 'rate', 'r', 'gain', 'c']) all[k] = sum(rows, k);
+  $('mAccounts').tBodies[0].innerHTML = rows.map(r => line(label(r.name), r)).join('') + line('Total', all, 'all');
+  drawGoal();
+}
+async function loadMrc() {
+  try {
+    const r = await fetch(fileUrl('mrc.json'), {cache: 'no-store'});
+    if (!r.ok) return;
+    const next = await r.json();
+    if (mrc && next.updated < mrc.updated) return;
+    mrc = next; drawMrc();
+  } catch (e) {}
+}
+$('mGoal').value = localStorage.getItem('gcMrcGoal') || '';
+
 function setTab(tab) {
-  for (const [t, id] of [['stats', 'Stats'], ['rares', 'Rares'], ['selling', 'Selling']]) {
+  for (const [t, id] of [['stats', 'Stats'], ['rares', 'Rares'], ['selling', 'Selling'], ['mrc', 'Mrc']]) {
     $(t + 'Tab').hidden = t !== tab;
     $('tab' + id).setAttribute('aria-selected', t === tab);
   }
@@ -678,7 +775,7 @@ function setTab(tab) {
 }
 
 async function load() {
-  loadRares();
+  loadRares(); loadMrc();
   try {
     const r = await fetch(fileUrl('data.json'), {cache: 'no-store'});
     if (!r.ok) throw new Error(r.status);
@@ -692,7 +789,9 @@ async function load() {
 document.addEventListener('click', e => {
   const t = e.target.closest('button,tr.acc');
   if (!t) return;
-  if (t.dataset.p != null) { period = +t.dataset.p; drawChanges(); }
+  if (t.dataset.mp != null) { mPeriod = +t.dataset.mp; drawMrc(); }
+  else if (t.dataset.goal) { $('mGoal').value = t.dataset.goal; goalChanged(); }
+  else if (t.dataset.p != null) { period = +t.dataset.p; drawChanges(); }
   else if (t.dataset.f) { chartField = t.dataset.f; drawDetail(); }
   else if (t.dataset.cp) { chartPeriod = +t.dataset.cp; drawDetail(); }
   else if (t.dataset.tab) setTab(t.dataset.tab);
@@ -704,9 +803,10 @@ document.addEventListener('click', e => {
   else if (t.id) adminAction(t.id);
 });
 $('search').addEventListener('input', () => data && drawList());
+$('mGoal').addEventListener('input', goalChanged);
 const ro = new ResizeObserver(() => openName && data && drawChart());
 ro.observe($('chart'));
-if (['#rares', '#selling'].includes(location.hash)) setTab(location.hash.slice(1));
+if (['#rares', '#selling', '#mrc'].includes(location.hash)) setTab(location.hash.slice(1));
 load();
 setInterval(load, 120000);
 }
